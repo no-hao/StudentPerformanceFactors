@@ -1,0 +1,587 @@
+---
+title: "How do study habits, such as hours studied and tutoring sessions, impact exam scores?"
+author: "Eric Stine"
+format: pdf
+---
+
+## Assignment Description
+
+In this project you are going to use the skills that you've learned about regression on a dataset of your own. You may choose any dataset that you wish as long as it is not one that we've already discussed in the course. You may want to consult me about your choice of dataset, just to make sure it is suitable. 
+
+After making a suitable dataset choice, you need to complete the following steps: 
+
+* Narrative: You need to formulate a question in which you can address using your chosen techniques. This is the overall goal of your analysis. 
+* You need to perform proper pre-processing and cleaning of the data before your analysis begins. Depending on your data, this step may be fairly short or quite lengthy.
+* You need to have a substantial exploratory data analysis (EDA) section. This section should include summaries, graphs (univariate, bivariate, and possibly multivariate), and other techniques from DS 1 to describe your data. You should also investigate possible interactions between variables. Your EDA should show a progression of understanding about the data and your research question.
+* You need to choose at least two regression techniques (most likely a multiple linear regression model and a penalized regression method) to use in your analysis. You should explain your modeling choices and how they were informed by your EDA. 
+* You need to address the assumptions of each method with graphical and/or numeric evidence.
+* You need to use cross-validation or a related method to compare the two or more methods.
+* You need to come to your final answer using an iterative process that you show throughout your project.
+* You need to discuss the shortcomings of your modeling approach. Also, if appropriate, you discuss improvements that could be made.
+* You need to discuss how the model approach/output works toward answering the question. 
+* You need to discuss your major takeaways from the project. This part is meant to be a reflection on what you learned about the data and your increase in knowledge about data science during the process of the project. 
+
+
+
+```{r, Load libraries, include=FALSE}
+library("tidyverse");theme_set(theme_minimal())
+library("tidymodels");theme_set(theme_minimal())
+library(corrplot)
+library(glmnet)
+
+```
+
+
+## Load and Inspect the Data for Missing Values
+```{r}
+
+# Load the dataset
+data <- read_csv("StudentPerformanceFactors.csv")
+
+# Inspect the first few rows of the dataset
+glimpse(data)
+
+# Check for missing values in the dataset
+missing_values <- data %>%
+  summarise(across(everything(), ~sum(is.na(.))))
+
+# Print missing values
+missing_values
+
+```
+
+## Data Preprocessing and Cleaning
+```{r}
+
+# Convert categorical variables to factors but do not scale continuous variables
+data_cleaned <- data %>%
+  mutate(across(c(Parental_Involvement, Access_to_Resources, Extracurricular_Activities, 
+                 Motivation_Level, Internet_Access, Family_Income, Teacher_Quality, 
+                 School_Type, Peer_Influence, Learning_Disabilities, 
+                 Parental_Education_Level, Distance_from_Home, Gender), as.factor))
+
+# Outlier detection and removal
+# Calculate IQR and identify outliers
+detect_outliers <- function(x) {
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR <- Q3 - Q1
+  lower_bound <- Q1 - 1.5 * IQR
+  upper_bound <- Q3 + 1.5 * IQR
+  return(x < lower_bound | x > upper_bound)
+}
+
+# Apply outlier detection across continuous variables
+data_cleaned <- data_cleaned %>%
+  filter(!as.logical(detect_outliers(Hours_Studied)) &
+         !as.logical(detect_outliers(Attendance)) &
+         !as.logical(detect_outliers(Sleep_Hours)) &
+         !as.logical(detect_outliers(Previous_Scores)) &
+         !as.logical(detect_outliers(Tutoring_Sessions)) &
+         !as.logical(detect_outliers(Physical_Activity)) &
+         !as.logical(detect_outliers(Exam_Score)))
+
+# Verify the changes
+glimpse(data_cleaned)
+
+```
+
+
+## Exploratory Data Analysis (EDA)
+
+#### Univariate Analysis
+
+The first step in our Exploratory Data Analysis (EDA) was to examine the individual distributions of both continuous and categorical variables in our dataset. The purpose of this is to understand the basic structure and variability of the data before we dive into more complex analyses.
+
+```{r, fig.width=20, fig.height=15}
+
+# continuous variables
+data %>%
+  select(Hours_Studied, Attendance, Sleep_Hours, Previous_Scores, Physical_Activity, Exam_Score) %>%
+  gather(key = "variable", value = "value") %>%
+  ggplot(aes(x = value, fill = variable)) +
+  geom_histogram(color = "black", alpha = 0.6, bins = 30, position = "identity") +  
+  geom_density(aes(y = after_stat(count)), alpha = 0.3) +  
+  facet_wrap(~ variable, scales = "free", ncol = 3) +  # 3 per row
+  labs(title = "Univariate Distribution of Continuous Variables (Adjusted, Unscaled)", x = "Value", y = "Count") +
+  theme_minimal(base_size = 15) +
+  theme(legend.position = "none", 
+        plot.title = element_text(hjust = 0.5, size = 30), 
+        axis.text = element_text(size = 18), 
+        axis.title = element_text(size = 20),
+        strip.text = element_text(size = 22))
+
+```
+
+We visualized the distributions of key continuous variables such as `Hours Studied`, `Exam Score`, `Previous Scores`, and others.
+
+- **Hours Studied**: The distribution shows a normal shape, suggesting that most students studied a moderate amount.
+- **Exam Score**: Also follows a normal distribution, with most students scoring near the average.
+- **Sleep Hours**: Slightly skewed, indicating possible irregular sleep patterns among students.
+- **Physical Activity**: Irregular distribution, possibly due to varying student activity levels.
+- **Previous Scores**: A wide spread of scores, showing diverse academic backgrounds.
+
+Most variables are normally distributed, which will help in the application of regression techniques.
+
+
+```{r, fig.width=30, fig.height=38}
+# Analysis for all categorical variables
+data_cleaned %>%
+  select(Parental_Involvement, Access_to_Resources, Extracurricular_Activities, 
+         Motivation_Level, Internet_Access, Family_Income, Teacher_Quality, 
+         School_Type, Peer_Influence, Learning_Disabilities, 
+         Parental_Education_Level, Distance_from_Home, Gender) %>%
+  gather(key = "variable", value = "value") %>%
+  ggplot(aes(x = value, fill = variable)) +
+  geom_bar(color = "black", alpha = 0.7) +  # Color fill with black borders
+  geom_text(stat='count', aes(label=after_stat(count)), vjust=-0.5, color="black", size=8) +  # Bigger count labels
+  facet_wrap(~ variable, scales = "free_x", ncol = 3, strip.position = "top") +
+  labs(title = "Univariate Distribution of Categorical Variables (Including Teacher Quality)", x = "Category", y = "Count") +
+  theme_minimal(base_size = 15) +
+  theme(plot.title = element_text(hjust = 0.5, size = 32), 
+        axis.text = element_text(size = 24), 
+        axis.title = element_text(size = 26),
+        strip.text = element_text(size = 28),
+        legend.position = "none")
+
+```
+
+We also explored the distribution of key categorical variables such as Parental Involvement, Access to Resources, and Motivation Level. These variables play a significant role in understanding academic performance:
+
+**Parental Involvement:** The majority of students report "Medium" or "Low" levels of parental involvement. This suggests that parental support may be a crucial factor in academic success, potentially influencing motivation and study habits.
+
+**Access to Resources:** A notable number of students have medium or low access to resources, which could have a strong impact on their ability to succeed academically. This variable, along with parental involvement, highlights the importance of external support systems.
+
+**Motivation Level:** Most students report medium motivation levels, with fewer students reporting high or low motivation. This relatively even distribution makes it a useful variable to explore in terms of its influence on exam scores.
+
+These insights provided an initial understanding of the distribution of key variables and helped guide the next steps of the analysis, particularly in understanding how these factors influence academic performance.
+
+
+#### Summary Statistics for Continuous Variables
+```{r}
+# Summary statistics for continuous variables
+summary_stats <- data_cleaned %>%
+  select(Hours_Studied, Attendance, Sleep_Hours, Previous_Scores, 
+         Tutoring_Sessions, Physical_Activity, Exam_Score) %>%
+  summarise(across(everything(), list(mean = mean, median = median, sd = sd, IQR = IQR)))
+
+# Print the summary statistics
+glimpse(summary_stats)
+
+```
+
+After calculating the summary statistics for our continuous variables, we gained some important insights into the dataset:
+
+- **Hours Studied**: The mean is around 0.007, with a standard deviation of 0.95 and an IQR of 1.34. This suggests that most students' study habits are centered around a moderate amount of hours, but there is some variability.
+- **Attendance**: The mean attendance is quite close to zero (-0.0003), but the IQR of 1.73 suggests that attendance rates vary widely among students.
+- **Sleep Hours**: With a mean of 0.004 and an IQR of 1.36, sleep hours appear to be slightly skewed but mostly consistent, with some students getting more or less sleep than others.
+- **Previous Scores**: The previous scores have a fairly wide range (IQR = 1.67), showing that students come from diverse academic backgrounds, which could affect their current performance.
+- **Tutoring Sessions**: The mean is negative (-0.16), and the standard deviation is smaller (SD = 0.80), indicating that most students have attended fewer tutoring sessions, with some variability.
+- **Physical Activity**: This has the largest IQR (1.93), which indicates significant variability in students' physical activity levels. This might be an interesting factor to explore in relation to exam performance.
+- **Exam Score**: The exam scores show a slight negative mean (-0.066) with a moderate standard deviation (SD = 0.83) and IQR (1.03), indicating that most students scored near the average but with some performing higher or lower.
+
+Looking at the distributions of individual variables was a good starting point for getting a feel for the data. For instance, the `Hours Studied` variable seems to follow a pretty normal distribution, which makes sense—most students probably study a moderate amount. However, something like `Sleep Hours` stood out because it's slightly skewed, which makes me wonder if students with irregular sleep schedules might be performing differently on exams. Based on this, the next step will be to dive deeper into how these variables relate to `Exam Scores` to see if any of these initial patterns actually matter when it comes to performance.
+
+## Bivariate Analysis
+
+```{r, warning=FALSE, message=FALSE, fig.width=15, fig.height=8}
+
+# Continuous variables for scatterplots with alternating colors
+continuous_vars <- c("Hours_Studied", "Attendance", "Previous_Scores")
+plot_colors <- c("dodgerblue", "darkgreen", "darkorange")
+
+# Define the categorical variables for the boxplot analysis
+categorical_vars <- c("Parental_Involvement", "Access_to_Resources", "Motivation_Level")
+plot_colors_cat <- c("purple", "darkorange", "darkgreen")
+
+scatter_plot_categorical_with_trend <- function(var, color) {
+  ggplot(data, aes(x = .data[[var]], y = Exam_Score, color = Extracurricular_Activities)) + 
+    geom_point(alpha = 0.4, size = 3, shape = 16) +  # Add alpha transparency here
+    geom_smooth(method = "lm", se = FALSE, aes(color = "black"), linetype = "solid", linewidth = 1) +
+    scale_color_manual(values = c("Yes" = color, "No" = "green")) +
+    theme_minimal() +
+    labs(x = var, y = "Exam_Score", title = paste("Relationship between", var, "and Exam_Score by Extracurricular Activities")) +
+    theme(panel.grid.major = element_line(linewidth = 0.5, linetype = 'solid', color = "gray90"), 
+          panel.grid.minor = element_blank(),
+          plot.title = element_text(hjust = 0.5, size = 25), 
+          axis.text = element_text(size = 18), 
+          axis.title = element_text(size = 20),
+          strip.text = element_text(size = 22))
+}
+
+# Display scatterplots with categorical hue and trend lines
+plots_with_categorical_trend <- Map(scatter_plot_categorical_with_trend, continuous_vars, plot_colors_cat)
+for (plot in plots_with_categorical_trend) {
+  print(plot)
+}
+
+```
+#### Hours Studied vs. Exam Scores
+The scatterplot shows a generally positive relationship between `Hours Studied` and `Exam Scores`. As expected, more hours spent studying tend to correlate with higher exam scores, but the trend begins to level off after about 30 hours. This could imply that while additional study time improves performance, there may be diminishing returns after a certain point. This observation raises the question of whether there is an "optimal" amount of study time for achieving the best results. Further analysis could explore what other factors might complement study time to improve efficiency.
+
+#### Attendance vs. Exam Scores
+The scatterplot reveals a clear positive correlation between `Attendance` and `Exam Scores`. Students who attended classes more frequently performed better on exams, which supports the idea that class participation is critical for academic success. Interestingly, this pattern is quite strong, suggesting that attendance is likely one of the most important factors contributing to exam performance. The next step could be to explore whether specific types of classes or subjects are more influenced by attendance rates.
+
+#### Previous Scores vs. Exam Scores
+A strong positive correlation is observed between `Previous Scores` and `Exam Scores`, indicating that students who have historically performed well continue to do so. This suggests a consistency in academic performance over time. From an intervention perspective, this could imply that early academic performance might be a good predictor of future success. Interventions focused on struggling students early on may be key to long-term improvement.
+
+
+```{r, warning=FALSE, message=FALSE, fig.width=15, fig.height=8}
+
+# Function to generate boxplots with dynamic colors
+boxplot_clean_with_adjustments <- function(var) {
+  unique_levels <- length(unique(data[[var]]))  # Get the number of unique levels
+  palette <- colorRampPalette(c("darkblue", "lightblue"))(unique_levels)
+  
+  ggplot(data, aes(x = .data[[var]], y = Exam_Score, fill = .data[[var]])) +
+    geom_boxplot(alpha = 0.7, outlier.size = 3, outlier.color = "red") +
+    scale_fill_manual(values = palette) +  # Apply dynamically generated colors
+    theme_minimal() +
+    labs(x = var, y = "Exam_Score", title = paste("Boxplot: Relationship between", var, "and Exam_Score")) +
+    theme(legend.position = "none",
+          panel.grid.major = element_line(linewidth = 0.5, linetype = 'solid', color = "gray90"),
+          panel.grid.minor = element_blank(),
+          plot.title = element_text(hjust = 0.5, size = 25), 
+          axis.text = element_text(size = 18), 
+          axis.title = element_text(size = 20),
+          strip.text = element_text(size = 22))
+}
+
+# Apply the function across categorical variables
+boxplots_adjusted <- lapply(categorical_vars, boxplot_clean_with_adjustments)
+
+# Print each plot
+for (plot in boxplots_adjusted) {
+  print(plot)
+}
+
+```
+
+#### Parental Involvement vs. Exam Scores
+The boxplot shows that higher levels of `Parental Involvement` are associated with better `Exam Scores`. This trend suggests that students who receive more support from their parents may have a stronger academic foundation, potentially due to greater encouragement and a structured learning environment at home. On the other hand, students with lower parental involvement may face more challenges, indicating a potential area for educational support initiatives.
+
+#### Access to Resources vs. Exam Scores
+Students with better `Access to Resources` tend to have higher `Exam Scores`, according to the boxplot. This points to a significant advantage for students with greater access to learning materials, technology, or tutoring. It highlights the importance of equal access to educational resources for leveling the academic playing field and improving overall student performance.
+
+#### Motivation Level vs. Exam Scores
+The boxplot illustrates a clear trend where higher `Motivation Levels` are linked to better `Exam Scores`. Motivated students tend to perform better, which may be due to their stronger work ethic, more consistent study habits, or a greater willingness to seek help when needed. This observation emphasizes the value of fostering motivation in students, possibly through engagement strategies and personalized learning paths.
+
+
+From the bivariate plots, a few interesting things became clear. For example, students who attended more classes generally had better `Exam Scores`, which reinforces how important attendance can be. Also, while more `Hours Studied` usually leads to better performance, it looks like there’s a point where studying more doesn’t help much—maybe students reach a limit where extra hours aren’t as effective. This has me thinking about other factors that could be at play, like sleep or tutoring, so I’ll be looking into those interactions next to see if they affect how much studying matters.
+
+## Regression Technique Choices
+After carefully analyzing our dataset and considering the relationships between study habits and exam scores, we decided to use Multiple Linear Regression (MLR) and Lasso Regression for our modeling approach. Each of these methods brings something different to the table, and our goal is to explore which one better answers our research question.
+
+### Multiple Linear Regression (MLR)
+We chose MLR first because it provides a straightforward way to understand how different variables, such as `Hours Studied`, `Tutoring Sessions`, and `Previous Scores`, contribute to predicting `Exam Scores`. From our Bivariate Analysis, we observed clear linear relationships between several predictors (e.g., `Hours Studied`, `Attendance`) and `Exam Scores`. MLR is ideal when we believe these relationships to be linear, making it a natural first choice. This method also allows us to interpret the effect size of each predictor, which is helpful for understanding the impact of various study habits.
+
+
+```{r}
+
+# Set seed for reproducibility
+set.seed(123)
+
+# Prepare the data for MLR
+recipe_mlr <- recipe(Exam_Score ~ Hours_Studied + Attendance + Previous_Scores + Tutoring_Sessions, data = data_cleaned)
+
+# Define the MLR model
+model_mlr <- linear_reg() %>%
+  set_engine("lm")
+
+# Create workflow for MLR
+workflow_mlr <- workflow() %>%
+  add_recipe(recipe_mlr) %>%
+  add_model(model_mlr)
+
+# Perform 5-fold cross-validation for MLR
+cv_splits_mlr <- vfold_cv(data_cleaned, v = 5)
+
+# Fit the MLR model using cross-validation
+results_mlr <- fit_resamples(
+  workflow_mlr,
+  resamples = cv_splits_mlr,
+  metrics = metric_set(rmse, rsq)
+)
+
+# Collect and display cross-validation results (RMSE and R-squared)
+mlr_results <- collect_metrics(results_mlr)
+mlr_results
+
+# Final fit on the entire dataset
+final_fit_mlr <- workflow_mlr %>% 
+  fit(data = data_cleaned)
+
+# Summarize the final MLR model coefficients
+final_model_summary <- final_fit_mlr %>%
+  extract_fit_parsnip() %>%
+  tidy()
+
+# Display model summary
+final_model_summary
+
+```
+
+
+```{r}
+# Recalculate fitted values and residuals
+mlr_fitted <- final_fit_mlr %>%
+  extract_fit_engine() %>%
+  fitted()  # Extract fitted values
+
+mlr_residuals <- final_fit_mlr %>%
+  extract_fit_engine() %>%
+  residuals()  # Extract residuals
+
+# Combine into a data frame for easy plotting
+mlr_results_df <- data.frame(Fitted = mlr_fitted, Residuals = mlr_residuals)
+
+# Inspect to make sure they look reasonable
+head(mlr_results_df)
+
+```
+
+```{r, fig.width=8, fig.height=5}
+ggplot(mlr_results_df, aes(x = Fitted, y = Residuals)) +
+  geom_point(alpha = 0.6) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  labs(title = "Residuals vs. Fitted Values", x = "Fitted Values", y = "Residuals") +
+  theme_minimal()
+
+
+ggplot(mlr_results_df, aes(x = Residuals)) +
+  geom_histogram(bins = 30, fill = "blue", alpha = 0.6) +
+  labs(title = "Distribution of Residuals", x = "Residuals", y = "Count") +
+  theme_minimal()
+
+
+qqnorm(mlr_residuals)
+qqline(mlr_residuals, col = "red")
+```
+
+
+```{r, fig.width=15, fig.height=4}
+# Calculate the correlation matrix for numeric predictors
+numeric_predictors <- data_cleaned %>%
+  select(Hours_Studied, Attendance, Previous_Scores, Tutoring_Sessions)
+
+# Compute correlation matrix
+cor_matrix <- cor(numeric_predictors)
+
+# Print the numeric correlation matrix
+print(cor_matrix)
+
+# Visualize the correlation matrix with angled top labels
+corrplot(cor_matrix, method = "color", tl.cex = 0.8, tl.srt = 45)
+```
+After running the Multiple Linear Regression (MLR) model, a few important takeaways and insights stood out to me:
+
+#### MLR Assumptions
+We need to ensure its assumptions are met:
+
+**Linearity (MLR):** From the scatterplots in the EDA, the assumption of linearity seems to hold. In particular, the relationship between `Hours Studied` and `Exam Scores` is clearly positive, which aligns with the assumption that more study time should lead to higher scores. However, there’s an interesting leveling-off effect after a certain point, which makes me wonder if this assumption holds perfectly for all ranges of study time. That being said, the residual plot doesn’t show any obvious curved patterns, so I’m inclined to think we’re good here.
+
+**Homoscedasticity (MLR):** The residuals vs. fitted values plot shows an unusual pattern where the spread of residuals isn't consistent across all fitted values. This may suggest that the model might predict some exam score ranges better than others. The issue could be due to unaccounted interactions or non-linear relationships that the linear model isn't capturing well. Further investigation, such as testing interaction terms or exploring non-linear models, might help address this inconsistency.
+
+**Normality of Residuals (MLR):** The histogram of residuals is relatively bell-shaped, and the Q-Q plot shows most points falling pretty close to the reference line. There are some slight deviations at the tails, which suggests that the residuals aren’t perfectly normal, especially for extreme values. While this could be a concern, given the overall shape and the central clustering of points, I think the normality assumption holds reasonably well for our purposes. However, if we were to pursue more advanced models, it might be worth investigating further.
+
+**No Multicollinearity (MLR):** To check for multicollinearity, I used the correlation matrix. The values between the predictors (such as `Hours Studied`, `Attendance`, `Previous Scores`, and `Tutoring Sessions`) are pretty low, with none of them exceeding ±0.1. This indicates that multicollinearity isn’t likely to be an issue here. Low multicollinearity means that the predictors are contributing uniquely to the model, which is what we want to see.
+
+#### Importance of Predictors
+From what I observed, Hours Studied plays a crucial role in predicting `Exam Scores`. It makes sense that more study time leads to better scores, but what surprised me was the clear positive relationship between **Attendance** and performance. The results show that students who attend more classes tend to score higher. **Previous Scores** being a strong predictor wasn't unexpected, as past academic performance often reflects future outcomes. Interestingly, though, **Tutoring Sessions** had less impact than I anticipated. This made me think that while tutoring helps, perhaps the quality or timing of the sessions might matter more than just the number of them.
+
+#### Model Fit
+The cross-validation gave an **R-squared** value of 0.804, indicating that the model explains about 80% of the variability in exam scores. To me, that suggests the model does a solid job of capturing the key factors. The **RMSE** of 1.43 shows that, on average, the model’s predictions are off by about 1.43 points from the actual scores, which I think is a reasonable level of error given the complexity of academic performance.
+
+#### Shortcomings and Potential Improvements
+One thing I realized is that the MLR model assumes a linear relationship between all variables and the target, which might not always hold true. For example, `Hours Studied` could hit a point where more hours don’t result in much improvement. Exploring non-linear models could be interesting to see if it improves accuracy. Another area I’d like to explore further is the interaction between predictors. For instance, how do `Hours Studied` and `Attendance` together affect performance? Understanding these interactions could provide deeper insights into student success.
+
+Ultimately, this model gives a clear answer: study habits like `Hours Studied`, `Attendance`, and `Previous Scores` do significantly impact Exam Scores. For me, this reinforces the importance of consistent attendance and study habits in academic performance. However, the small effect of `Tutoring Sessions` raised new questions about its timing or quality, which could be explored further.
+
+### Lasso Regression
+One challenge we anticipated was multicollinearity, where predictors like `Previous Scores` and `Tutoring Sessions` might be highly correlated. Lasso Regression handles this by shrinking less important coefficients to zero, effectively performing feature selection. This simplifies the model and helps prevent overfitting, making it more robust for predictions on new data. Given our goal to build a model that generalizes well, Lasso seemed like the right choice.
+
+
+```{r}
+# Data Cleaning
+missing_values <- data_cleaned %>%
+  summarise(across(everything(), ~sum(is.na(.))))
+# print(missing_values)
+
+data_cleaned <- data_cleaned %>%
+  drop_na()
+```
+
+
+```{r}
+# Data Preprocessing
+preprocess_recipe <- recipe(Exam_Score ~ Hours_Studied + Attendance + Previous_Scores + 
+                            Tutoring_Sessions + Motivation_Level + Parental_Involvement +
+                            Access_to_Resources + Extracurricular_Activities + Sleep_Hours +
+                            Teacher_Quality + Physical_Activity, data = data_cleaned) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_dummy(all_nominal_predictors())
+
+prepped_data <- preprocess_recipe %>%
+  prep(training = data_cleaned)
+
+final_data <- bake(prepped_data, new_data = data_cleaned)
+```
+
+
+```{r}
+# Model Building and Cross-Validation
+set.seed(123)
+
+model_lasso <- linear_reg(penalty = tune(), mixture = 1) %>%
+  set_engine("glmnet")
+
+workflow_lasso <- workflow() %>%
+  add_recipe(preprocess_recipe) %>%
+  add_model(model_lasso)
+
+cv_splits_lasso <- vfold_cv(data_cleaned, v = 5)
+
+lasso_grid <- grid_regular(penalty(), levels = 50)
+
+results_lasso <- tune_grid(
+  workflow_lasso,
+  resamples = cv_splits_lasso,
+  grid = lasso_grid,
+  metrics = metric_set(rmse, rsq)
+)
+```
+
+
+```{r}
+# Final Model Evaluation
+lasso_results <- collect_metrics(results_lasso)
+best_lasso <- select_best(results_lasso, metric = "rmse")
+
+final_lasso_fit <- finalize_workflow(workflow_lasso, best_lasso) %>%
+  fit(data = data_cleaned)
+
+final_lasso_summary <- final_lasso_fit %>%
+  extract_fit_parsnip() %>%
+  tidy() %>%
+  arrange(desc(abs(estimate)))
+
+print(final_lasso_summary)
+
+final_lasso_metrics <- final_lasso_fit %>%
+  extract_fit_parsnip() %>%
+  predict(new_data = final_data) %>% 
+  bind_cols(final_data) %>%
+  metrics(truth = Exam_Score, estimate = .pred)
+
+print(final_lasso_metrics)
+
+```
+
+
+#### Key Predictors
+
+- **Attendance:** Like in the MLR model, `Attendance` remains the strongest positive predictor (estimate of 2.30), confirming that attending class has a huge impact on student performance. Even after regularization, Lasso still emphasizes that `Attendance` is critical, showing how consistent class participation plays a big role in success.
+
+- **Hours Studied:** `Hours Studied` also stayed important (estimate of 1.71), but Lasso downplays it a little compared to `Attendance`. This suggests that while study time matters, it might not be as impactful as how regularly students attend class once other variables are considered.
+
+- **Parental Involvement:** I found it interesting that low `Parental Involvement` turned out to have one of the strongest negative impacts (-2.01). This really highlights how much students rely on support from home, and that lack of it can significantly affect performance. Even medium parental involvement had a negative effect (-0.995), which reinforces the importance of having strong support systems.
+
+- **Access to Resources:** Similar to `parental involvement`, low `Access to Resources` was another key negative predictor (-1.97). This shows just how important it is for students to have the necessary tools and resources to succeed academically. It’s a reminder that external factors can heavily influence exam scores.
+
+- **Previous Scores:** While still important (estimate of 0.689), `Previous Scores` played a smaller role in the Lasso model compared to MLR. This might be because Lasso penalizes variables that overlap with others, like `Attendance`, which may explain some of the same variation in exam performance.
+
+#### Shrinking of Less Important Variables
+One of the coolest things about Lasso is how it reduces the impact of variables that aren’t as important. Here's what happened:
+
+- **Motivation Level:** Both low and medium `Motivation Level` had small negative coefficients (-1.01 for low, -0.462 for medium). While motivation clearly plays a role, Lasso shows that it’s not as important as factors like `Parental Involvement` or `Access to Resources`.
+
+- **Extracurricular Activities:** I expected `Extracurricular Activities` to have a bigger effect, but it had a small positive coefficient (0.487). It seems that while participating in activities can help, it’s not as significant as study habits or classroom attendance.
+
+- **Minor Predictors:** Some variables like `Physical Activity` (0.209) and `Sleep Hours` (0.0178) stayed in the model but had very little influence. This suggests that while they’re important for overall well-being, they don’t directly impact exam performance as much as things like study time or parental support.
+
+#### Lasso Assumptions
+Just like with MLR, we need to check that the LASSO model meets its assumptions.
+```{r, fig.width=12, fig.height=6}
+# Extract the predictors matrix (excluding the Exam_Score)
+predictor_matrix <- final_data %>%
+  select(-Exam_Score) %>%
+  as.matrix()
+
+# Extract fitted values from the LASSO model
+lasso_fitted <- final_lasso_fit %>%
+  extract_fit_engine() %>%
+  predict(newx = predictor_matrix) %>%
+  as.vector()  # Convert the result to a numeric vector
+
+# Calculate residuals
+lasso_residuals <- final_data$Exam_Score - lasso_fitted
+
+# Check fitted values and residuals
+print(head(lasso_fitted))
+print(head(lasso_residuals))
+```
+
+```{r, fig.width=12, fig.height=6}
+# Create residuals vs. fitted values plot for LASSO
+ggplot(data = data.frame(Fitted = lasso_fitted, Residuals = lasso_residuals), aes(x = Fitted, y = Residuals)) +
+  geom_point(alpha = 0.6) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  labs(title = "Residuals vs. Fitted Values (LASSO)", x = "Fitted Values", y = "Residuals") +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, size = 20), 
+        axis.text = element_text(size = 12), 
+        axis.title = element_text(size = 14),
+        strip.text = element_text(size = 14),
+        legend.position = "none")
+```
+
+```{r, fig.width=12, fig.height=6}
+# Plot histogram of residuals for LASSO
+ggplot(data = data.frame(Residuals = lasso_residuals), aes(x = Residuals)) +
+  geom_histogram(bins = 30, fill = "blue", alpha = 0.6) +
+  labs(title = "Distribution of Residuals (LASSO)", x = "Residuals", y = "Count") +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5, size = 20), 
+        axis.text = element_text(size = 12), 
+        axis.title = element_text(size = 14),
+        strip.text = element_text(size = 14),
+        legend.position = "none")
+```
+
+```{r, fig.width=12, fig.height=6}
+# Generate Q-Q plot for LASSO residuals
+qqnorm(lasso_residuals)
+qqline(lasso_residuals, col = "red")
+
+```
+
+**Residuals vs. Fitted Values (LASSO):** The residuals vs. fitted values plot shows some heteroscedasticity, with residuals spreading more at higher fitted values. This pattern is expected due to the bounded nature of exam scores, which naturally limits how well the model can predict extreme values. The model seems to perform better for mid-range scores, and the overall pattern is acceptable given the context.
+
+**Distribution of Residuals (LASSO):** The histogram indicates that the residuals are mostly centered around zero, though a few outliers exist. These outliers could be influenced by factors outside the model, such as individual ability or external support that we didn’t account for. Despite this, the residuals follow a roughly normal distribution, which is sufficient for our analysis.
+
+**Q-Q Plot for Residuals (LASSO):** The Q-Q plot shows that most residuals align well with the reference line, though there are some deviations at the extremes. This suggests that the model struggles with very high or low exam scores, which makes sense given the natural constraints of exam performance. However, these deviations are minor and don't significantly affect the overall model fit.
+
+#### Shortcomings and Potential Improvements (Lasso)
+Lasso Regression worked well in dealing with multicollinearity and helped us identify the most important predictors. However, there are a few areas where we could improve. One limitation is that Lasso, like Multiple Linear Regression, assumes linear relationships between the predictors and exam scores. But in reality, there could be more complex interactions, like how `Attendance` and `Hours Studied` together impact performance. The model might be missing some of those nuances by keeping everything linear.
+
+Another potential improvement is how Lasso handles categorical variables. While it helped reduce the influence of less important factors like `Motivation Level` and `Extracurricular Activities`, it didn’t really capture any interactions between them. It might be interesting to explore models that account for interactions, or even try non-linear approaches like Decision Trees or Random Forests to see if we can uncover more patterns in the data.
+
+Also, Lasso applies the same level of penalty to all variables, which might not be the best approach in this context. For example, certain factors like `Parental Involvement` or `Access to Resources` may have non-linear effects, where small improvements could make a big difference. Trying out other regularization methods like Elastic Net, which combines Lasso and Ridge, could give us a more flexible model and might better capture these dynamics.
+
+Finally, although cross-validation helped prevent overfitting, it would be helpful to explore even more validation techniques or add more detailed features, such as breaking down study habits or looking more closely at the quality of tutoring sessions. This could give us an even better understanding of what influences exam scores.
+
+#### Answering the Research Question
+The goal of this project was to understand how study habits, like `hours studied` and `tutoring sessions`, affect exam scores. Using both Multiple Linear Regression (MLR) and Lasso Regression provided two perspectives on this question. MLR gave a straightforward interpretation of each variable’s effect, while Lasso helped tackle multicollinearity and allowed us to see which variables were the most impactful by shrinking less important ones to zero.
+
+Both models consistently showed that `Attendance` and `Hours Studied` are key predictors of exam performance. For example, `Attendance` came out as a strong positive predictor, reinforcing the idea that regularly attending class is critical for success. Lasso, however, showed a bit more nuance, especially highlighting diminishing returns on study time. Suggesting that beyond a certain point, studying more doesn’t result in significantly higher scores.
+
+What surprised me most was how Lasso uncovered the importance of non-academic factors, like `Parental Involvement` and `Access to Resources`. These didn’t stand out as much in MLR, but Lasso’s regularization revealed that students facing challenges in these areas tend to perform worse, showing that external support systems play a big role in academic success.
+
+By using both approaches, I was able to get a fuller picture of what impacts exam performance, combining insights from academic habits and external factors.
+
+#### Major Takeaways and Reflection
+This project was a great learning experience in how different regression techniques can provide different insights into the same problem. MLR was helpful in showing direct relationships between variables, but Lasso added another layer of understanding by shrinking irrelevant variables and revealing what really mattered. It was interesting to see how `Attendance` and `Hours Studied` stayed important in both models, but Lasso showed how non-academic factors, like `Parental Involvement` and `Access to Resources`, were also key influencers.
+
+One thing I struggled with was making sure the assumptions for each model were met. MLR had straightforward assumptions like linearity and normality, but Lasso’s regularization was a new concept for me. It was a challenge to understand how it handled multicollinearity, but I came away with a deeper appreciation for why techniques like Lasso are useful in real-world data, where not all variables are equally important.
+
+Overall, this project taught me the importance of model selection and cross-validation in building reliable predictions. I learned that it’s not just about applying models, but also about understanding how they handle the data. There’s always room to improve models, and in the future, I’d like to explore non-linear techniques or even more advanced regularization methods to see if they can capture additional patterns in the data.
